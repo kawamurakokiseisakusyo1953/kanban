@@ -412,7 +412,7 @@ loadJsQR_();
 </script>
 <script>
 /* ================= 設定 ================= */
-const APP_VERSION = 'v1.47';   // 更新のたびにここを上げる
+const APP_VERSION = 'v1.48';   // 更新のたびにここを上げる
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbyMZEogfrGCsH-joO1oBN0GST7GA_3wUwYdJ1ciomnJQ7Nh8NBs9SiTkrCmcrsmdArkGQ/exec';
 
 const QR_MIN = 63, QR_MAX = 350;
@@ -439,6 +439,7 @@ const MODE_BUILTIN = ['kaizyo', 'karaburi', 'hamidasi'];   // 組み込み（マ
 let MODE_GROUP_A = MODE_GROUP_A_DEFAULT.slice();
 let MODE_GROUP_B = MODE_GROUP_B_DEFAULT.slice();
 let MODE_CODES = MODE_BUILTIN.concat(MODE_GROUP_A, MODE_GROUP_B);
+let MODE_NAMES = {};   // コード → 画面に出す名称（マスタのタブ「特殊QR」の列「名称」）。無ければ、コードのまま出す
 const K_SPECIAL = 'nyu_special';
 // マスタの一覧（{A:[...], B:[...]}）を、組み込みの一覧に足す
 function applySpecialQr_(sp){
@@ -454,6 +455,14 @@ function applySpecialQr_(sp){
   MODE_GROUP_A = A;
   MODE_GROUP_B = B;
   MODE_CODES = MODE_BUILTIN.concat(A, B);
+  const nm = {};
+  if (sp && sp.names && typeof sp.names === 'object'){
+    Object.keys(sp.names).forEach(function (k) {
+      const v = String(sp.names[k] == null ? '' : sp.names[k]).replace(/[\r\n\t]+/g, ' ').trim();
+      if (v) nm[String(k).trim()] = v.slice(0, 30);
+    });
+  }
+  MODE_NAMES = nm;
 }
 function saveSpecialQr_(sp){
   if (!sp || (!Array.isArray(sp.A) && !Array.isArray(sp.B))) return;
@@ -462,6 +471,10 @@ function saveSpecialQr_(sp){
 }
 try { applySpecialQr_(JSON.parse(localStorage.getItem(K_SPECIAL) || 'null')); } catch (e) {}   // 保存してある一覧を、すぐ反映（オフラインでも使える）
 const MODE_LABEL = { normal:'入庫', karaburi:'カラブリ', hamidasi:'はみ出し' };
+// 画面に出す名前：組み込みの訳語 → マスタの名称 → コードのまま、の順
+function modeLabel_(m){ return MODE_LABEL[m] || MODE_NAMES[m] || m; }
+// 単独イベント（グループB）は、品番の欄にコードが入っている。名称があれば「名称（コード）」で出す
+function itemLabel_(h){ return (MODE_GROUP_B.indexOf(h) !== -1 && MODE_NAMES[h]) ? MODE_NAMES[h] + '（' + h + '）' : h; }
 
 const K_AUTH = 'nyu_auth', K_PENDING = 'nyu_pending', K_HIST = 'nyu_history', K_DEV = 'nyu_device';
 const K_CAMOFF = 'nyu_cam_off2';   // v1.46/1.69：手動のみに切り替えた時に、古い記憶（自動切替の名残）を捨てるため、名前を変えた
@@ -767,7 +780,7 @@ function updateModeBadge(){
   const el = document.getElementById('scMode');
   const band = document.getElementById('scModeBand');
   const sub = document.getElementById('scModeSub');
-  el.textContent = MODE_LABEL[currentMode] || currentMode; // グループAコードなど訳語が無いものは原文表示
+  el.textContent = modeLabel_(currentMode); // 名称（マスタ）が無ければ、コードのまま
   let bg = 'var(--line)', fg = 'var(--txt)', bd = 'var(--line)', note = 'マスタ→現品（2段階読取）';
   if (currentMode === 'karaburi'){ bg = 'rgba(180,83,9,.18)'; fg = 'var(--warn)'; bd = 'var(--warn)'; note = '現品を1回読む（1枚で入庫に戻る）'; }
   else if (currentMode === 'hamidasi'){ bg = 'rgba(37,99,235,.18)'; fg = 'var(--accent)'; bd = 'var(--accent)'; note = '現品を1回読む（kaizyoで解除）'; }
@@ -1235,7 +1248,7 @@ function handleModeQr(code){
     lset(K_PENDING, pending);
     syncModeFromMaster();
     updateUndoBtn();
-    const label = MODE_LABEL[pending.mode] || pending.mode;
+    const label = modeLabel_(pending.mode);
     flash('ok', label);
     const oneStep = (code === 'karaburi' || code === 'hamidasi' || MODE_GROUP_A.indexOf(code) !== -1);
     showResult('ok', '🔀 モードを「' + esc(label) + '」に切り替えました（' + (oneStep ? '続けて現品を読んでください' : '続けてマスタ→現品の順に読んでください') + '）');
@@ -1255,7 +1268,7 @@ function handleModeQr(code){
   lset(K_PENDING, pending);
   syncModeFromMaster();
   flash('ok', '完了');
-  showResult('ok', '📦 読取完了（' + esc(code) + '）');
+  showResult('ok', '📦 読取完了：' + esc(itemLabel_(code)));
   if (beepOn) beep(1250, .28);
   if (vibOn) navigator.vibrate(350);
   renderTally();
@@ -1286,8 +1299,8 @@ function closeMismatchOverlay(){
 /* ================= 取消 ================= */
 function undoModeLabel_(m){
   if (!m || m === 'normal') return '入庫';
-  if (MODE_GROUP_B.indexOf(m) !== -1) return '単独イベント（' + m + '）';
-  return MODE_LABEL[m] || m;
+  if (MODE_GROUP_B.indexOf(m) !== -1) return '単独イベント（' + (MODE_NAMES[m] ? MODE_NAMES[m] + '／' : '') + m + '）';
+  return modeLabel_(m);
 }
 function undoLast(){
   if (!pending) return;
@@ -1327,7 +1340,7 @@ function undoLast(){
   const together = [];
   if (emptied && active && pending.master && pending.master.type === 'hinban') together.push('マスタ: ' + pending.master.hinban);
   if (modeEntry) together.push('特殊QR: ' + undoModeLabel_(modeEntry.code));
-  showConfirm('【読取】を取り消します。\n品番: ' + last.hinban + '\nモード: ' + undoModeLabel_(last.mode) + '\n読取時刻: ' + hhmmss
+  showConfirm('【読取】を取り消します。\n品番: ' + itemLabel_(last.hinban) + '\nモード: ' + undoModeLabel_(last.mode) + '\n読取時刻: ' + hhmmss
     + (together.length ? '\n\n一緒に消えるもの\n　' + together.join('\n　') + '\n→ 入庫に戻ります' : '')
     + '\n\nよろしいですか？', function(){
     pending.scans.pop();
@@ -1358,7 +1371,7 @@ function updateUndoBtn(){
 // 集計・確認画面の行キー。カラブリ・damu系で受理した現品は、通常の同じ品番とは別行にする（hamidasiは同じ行に「×n」で入る）。
 function scanKey(s){
   const sep = (s.mode === 'karaburi' || MODE_GROUP_A.indexOf(s.mode) !== -1);
-  return sep ? s.hinban + '【' + (MODE_LABEL[s.mode] || s.mode) + '】' : s.hinban;
+  return sep ? s.hinban + '【' + modeLabel_(s.mode) + '】' : s.hinban;
 }
 function tallyMap(){
   const m = {};
@@ -1367,7 +1380,7 @@ function tallyMap(){
 }
 function modeTagHtml(modes){
   return Object.keys(modes || {}).map(m =>
-    ' <span style="color:var(--accent);font-size:12px;font-weight:800;">【' + esc(MODE_LABEL[m] || m) + '×' + modes[m] + '】</span>').join('');
+    ' <span style="color:var(--accent);font-size:12px;font-weight:800;">【' + esc(modeLabel_(m)) + '×' + modes[m] + '】</span>').join('');
 }
 function renderTally(){
   const items = reviewItems();
@@ -1377,7 +1390,7 @@ function renderTally(){
     if (it.hasuu) tag.push('端数' + it.hasuu);
     if (it.hakai) tag.push('破壊' + it.hakai);
     return '<tr>'
-      + '<td>' + esc(it.hinban) + modeTagHtml(it.modes) + (tag.length ? ' <span style="color:var(--warn);font-size:12px;">'+tag.join(' ')+'</span>' : '') + '</td>'
+      + '<td>' + esc(itemLabel_(it.hinban)) + modeTagHtml(it.modes) + (tag.length ? ' <span style="color:var(--warn);font-size:12px;">'+tag.join(' ')+'</span>' : '') + '</td>'
       + '<td class="num">' + it.hako + '箱</td>'
       + '<td class="num">' + it.suryou + '個</td></tr>';
   }).join('');
@@ -1538,7 +1551,7 @@ function renderReview(){
     const hAttr = esc(h);
     return '<tr>'
       + '<td>'
-        + '<div class="hinban-name">' + esc(h) + modeTagHtml(it.modes) + '</div>'
+        + '<div class="hinban-name">' + esc(itemLabel_(h)) + modeTagHtml(it.modes) + '</div>'
         + '<div class="rev-tags">'
           + '<span class="rev-tag numtap' + (it.hasuu===''?' empty':'') + '" data-h="' + hAttr + '" data-key="hasuu">端数' + (it.hasuu!==''?it.hasuu:'—') + '</span>'
           + '<span class="rev-tag numtap' + (it.hakai===''?' empty':'') + '" data-h="' + hAttr + '" data-key="hakai">破壊' + (it.hakai!==''?it.hakai:'—') + '</span>'
@@ -1745,7 +1758,7 @@ function showHistoryDetail(i){
     const hasuu = (it.hasuu !== '' && it.hasuu != null) ? it.hasuu : '—';
     const hakai = (it.hakai !== '' && it.hakai != null) ? it.hakai : '—';
     return '<tr><td>'
-      + '<div class="hinban-name">' + esc(it.hinban) + modeTagHtml(it.modes) + '</div>'
+      + '<div class="hinban-name">' + esc(itemLabel_(it.hinban)) + modeTagHtml(it.modes) + '</div>'
       + '<div class="rev-tags"><span class="rev-tag" style="cursor:default;">端数' + hasuu + '</span><span class="rev-tag" style="cursor:default;">破壊' + hakai + '</span></div>'
       + '</td>'
       + '<td class="hako">' + it.hako + '</td>'
@@ -1755,7 +1768,7 @@ function showHistoryDetail(i){
     let line;
     if (e.result === '不一致') line = '❌不一致　マスタ:' + esc(e.masterHinban) + ' / 今回:' + esc(e.hinban);
     else if (e.mode === 'kaizyo') line = '🔀入庫に戻す';
-    else line = '🔀' + esc(MODE_LABEL[e.mode] || e.mode);
+    else line = '🔀' + esc(modeLabel_(e.mode));
     return '<div class="hist-row-sub">' + esc(String(e.ts).slice(11, 19)) + '　' + line + '</div>';
   }).join('');
   document.getElementById('histList').innerHTML =

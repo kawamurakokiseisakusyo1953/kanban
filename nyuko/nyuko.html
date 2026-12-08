@@ -208,6 +208,10 @@
     <div id="scMode" style="font-size:28px; line-height:1.15; word-break:break-all;">入庫</div>
     <div id="scModeSub" style="font-size:11px; font-weight:700; line-height:1.2;">マスタ→現品（2段階読取）</div>
   </div>
+  <div id="scBasyo" style="display:none; border:3px solid var(--line); border-radius:12px; padding:2px 10px 3px; margin-bottom:6px; text-align:center; font-weight:900; line-height:1.2;">
+    <span style="font-size:12px; font-weight:700;">📍場所</span>
+    <div id="scBasyoVal" style="font-size:30px; word-break:break-all;"></div>
+  </div>
   <div id="scMaster" style="display:none; background:rgba(180,83,9,.12); border:2px solid var(--warn); color:var(--warn);
        border-radius:12px; padding:3px 10px; margin-bottom:6px; text-align:center; font-weight:900; line-height:1.2;">
     <span style="font-size:12px; font-weight:700;">📌マスタ品番</span>
@@ -412,7 +416,7 @@ loadJsQR_();
 </script>
 <script>
 /* ================= 設定 ================= */
-const APP_VERSION = 'v1.48';   // 更新のたびにここを上げる
+const APP_VERSION = 'v1.50';   // 更新のたびにここを上げる
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbyMZEogfrGCsH-joO1oBN0GST7GA_3wUwYdJ1ciomnJQ7Nh8NBs9SiTkrCmcrsmdArkGQ/exec';
 
 const QR_MIN = 63, QR_MAX = 350;
@@ -432,7 +436,7 @@ const REFOCUS_EVERY_FRAMES = 6;
 // 組み込みの一覧（マスタを読めない時・マスタに無い時も、これで動く）。マスタ（担当者マスタのタブ「特殊QR」）に足したコードは、
 // 次に起動した時（ネットがある時）に自動で読み込んで、この一覧に足す。マスタに書いた種別(A/B)が、組み込みと違う場合は、マスタが優先。
 const MODE_GROUP_A_DEFAULT = ['1-1damu','1-2barasi','1-2damu','2-1damu','3-1damu','3-2damu','5-1damu','5-2damu','5-2barasi',
-                              '6-1damu','6-2damu','7-1damu','7-2barasi','7-2damu','kasimedam','nokisita'];
+                              '6-1damu','6-2damu','7-1damu','7-2barasi','7-2damu','kasimedam','nokisita','chukannyuko','chukansyukko'];
 const MODE_GROUP_B_DEFAULT = ['daisya','sonota','1f2fid','zisouh','3fokib','hannyu','chudan','rainse',
                               'qctymt','zkkkkk','hinsit','rainch'];
 const MODE_BUILTIN = ['kaizyo', 'karaburi', 'hamidasi'];   // 組み込み（マスタでは、変えられない）
@@ -470,11 +474,21 @@ function saveSpecialQr_(sp){
   applySpecialQr_(sp);
 }
 try { applySpecialQr_(JSON.parse(localStorage.getItem(K_SPECIAL) || 'null')); } catch (e) {}   // 保存してある一覧を、すぐ反映（オフラインでも使える）
-const MODE_LABEL = { normal:'入庫', karaburi:'カラブリ', hamidasi:'はみ出し' };
+const MODE_LABEL = { normal:'入庫', karaburi:'カラブリ', hamidasi:'はみ出し', chukannyuko:'中間品入庫', chukansyukko:'中間品出庫' };
 // 画面に出す名前：組み込みの訳語 → マスタの名称 → コードのまま、の順
 function modeLabel_(m){ return MODE_LABEL[m] || MODE_NAMES[m] || m; }
 // 単独イベント（グループB）は、品番の欄にコードが入っている。名称があれば「名称（コード）」で出す
 function itemLabel_(h){ return (MODE_GROUP_B.indexOf(h) !== -1 && MODE_NAMES[h]) ? MODE_NAMES[h] + '（' + h + '）' : h; }
+
+// ---- 中間品の入出庫：棚の「入」「出」のQR → 製品。1回の読取で 入出庫＋棚 が決まる。次の棚のQRを読むか、モードを切り替えるまで続く ----
+const BASYO_IN = 'chukannyuko', BASYO_OUT = 'chukansyukko';
+function needBasyo_(m){ return m === BASYO_IN || m === BASYO_OUT; }
+const TANA_RE = /^tana(in|out):([0-9A-Za-z\-]{1,20})$/i;   // 棚のQRの中身（例 tanain:1-2-19-001 / tanaout:1-2-19-001）
+// 画面と記録に出す名前：1-2-19-001 → 1-2阿19-001
+function basyoLabel_(code){
+  const m = /^(\d-\d)-(\d{1,3}(?:-\d{1,3})?)$/.exec(code);
+  return m ? m[1] + '阿' + m[2] : code;
+}
 
 const K_AUTH = 'nyu_auth', K_PENDING = 'nyu_pending', K_HIST = 'nyu_history', K_DEV = 'nyu_device';
 const K_CAMOFF = 'nyu_cam_off2';   // v1.46/1.69：手動のみに切り替えた時に、古い記憶（自動切替の名残）を捨てるため、名前を変えた
@@ -774,6 +788,7 @@ function updateScanHeader(){
 function syncModeFromMaster(){
   currentMode = (pending && pending.mode) || 'normal';
   updateModeBadge();
+  updateBasyoBadge();
   updateMasterBadge();
 }
 function updateModeBadge(){
@@ -785,8 +800,23 @@ function updateModeBadge(){
   if (currentMode === 'karaburi'){ bg = 'rgba(180,83,9,.18)'; fg = 'var(--warn)'; bd = 'var(--warn)'; note = '現品を1回読む（1枚で入庫に戻る）'; }
   else if (currentMode === 'hamidasi'){ bg = 'rgba(37,99,235,.18)'; fg = 'var(--accent)'; bd = 'var(--accent)'; note = '現品を1回読む（kaizyoで解除）'; }
   else if (currentMode !== 'normal'){ bg = 'rgba(124,58,237,.16)'; fg = '#6d28d9'; bd = '#7c3aed'; note = '現品を1回読む（kaizyoで解除）'; }
+  // 中間品の入庫は緑、出庫はオレンジ（取り違えないように）
+  if (currentMode === BASYO_IN){ bg = 'rgba(22,163,74,.20)'; fg = '#15803d'; bd = '#16a34a'; note = '棚のQR→製品（kaizyoで解除）'; }
+  else if (currentMode === BASYO_OUT){ bg = 'rgba(234,88,12,.20)'; fg = '#c2410c'; bd = '#ea580c'; note = '棚のQR→製品（kaizyoで解除）'; }
   band.style.background = bg; band.style.color = fg; band.style.borderColor = bd;
   sub.textContent = note;
+}
+function updateBasyoBadge(){
+  const el = document.getElementById('scBasyo');
+  const val = document.getElementById('scBasyoVal');
+  if (!needBasyo_(currentMode)){ el.style.display = 'none'; val.textContent = ''; return; }
+  el.style.display = '';
+  const b = pending && pending.basyo;
+  const color = !b ? '#dc2626' : (currentMode === BASYO_IN ? '#15803d' : '#c2410c');
+  el.style.color = color; el.style.borderColor = color;
+  el.style.background = !b ? 'rgba(220,38,38,.10)' : 'transparent';
+  val.style.fontSize = b ? '30px' : '18px';
+  val.textContent = b ? b.label : '棚の「入」「出」のQRを読んでください';
 }
 function updateMasterBadge(){
   const el = document.getElementById('scMaster');
@@ -1082,7 +1112,7 @@ function contrastStretch(imgData){
 //    - hamidasiの場合：「hamidasi→現品」の1段階読取。kaizyo等で解除されるまで続き、重複チェックは必ず行う
 //    - グループAコード（damu系）の場合：「コード→現品」の1段階読取。解除されるまで続き、重複チェックはしない
 let rejCounts = { format:0, dup:0, master:0 };
-const REJ_LABEL = { format:'NG', dup:'重複', master:'不一致' };
+const REJ_LABEL = { format:'NG', dup:'重複', master:'不一致', basyo:'場所' };
 
 function scanInputAllowed(){
   if (sending) return false; // 送信中は読取を受け付けない
@@ -1114,6 +1144,18 @@ function onDecode(raw){
   // ここで先に判定して品番としての処理には流さない。
   if (MODE_CODES.indexOf(trimmed) !== -1){
     handleModeQr(trimmed);
+    return;
+  }
+
+  // 棚の「入」「出」のQR（中間品の入出庫）。棚を読む前の製品は、受け付けない
+  const tm = TANA_RE.exec(trimmed);
+  if (tm){
+    handleTanaQr_(trimmed, tm[1].toLowerCase() === 'in' ? BASYO_IN : BASYO_OUT, tm[2]);
+    return;
+  }
+  if (needBasyo_(pending.mode) && !pending.basyo){
+    rejCounts.format++;
+    reject('basyo', '先に棚の「入」「出」のQRを読んでください');
     return;
   }
 
@@ -1200,8 +1242,12 @@ function onDecode(raw){
            + '.' + String(d.getMilliseconds()).padStart(3,'0')
            + '/' + deviceId() + '-' + (++scanSeq);
   pushUndo_('scan');
+  // 中間品の入出庫は、マスタの欄に「場所」を入れる（列は増やさない）
+  const basyo = needBasyo_(pending.mode) ? pending.basyo : null;
   pending.scans.push({ ts: ts, qr: raw, hinban: hinban, youbun: youbun, mode: currentMode, setId: pending.setId || null,
-                       masterQr: area || (karaburi ? 'karaburi' : (hamidasi ? 'hamidasi' : (master ? master.qr : ''))), masterHinban: area || (karaburi ? 'karaburi' : (hamidasi ? 'hamidasi' : (master ? master.hinban : ''))), result: '一致' });
+                       masterQr: basyo ? basyo.qr : (area || (karaburi ? 'karaburi' : (hamidasi ? 'hamidasi' : (master ? master.qr : '')))),
+                       masterHinban: basyo ? basyo.label : (area || (karaburi ? 'karaburi' : (hamidasi ? 'hamidasi' : (master ? master.hinban : '')))),
+                       result: '一致' });
   // damu系・karaburiの間に受理した札は重複チェックの記録に入れない（解除後に同じ札を通常で読んでも止めない。aia仕様）
   if (!area && !karaburi) qrSeen.add(raw);
   if (karaburi){ pending.master = null; pending.mode = 'normal'; pending.setId = null; } // カラブリは1枚受理したら通常に戻る（aia仕様）
@@ -1220,7 +1266,7 @@ function onDecode(raw){
 // 取消用の操作履歴。現品の受理・特殊QRの切替の「直前の状態（モード・マスタ）」を覚えておき、直前取消で元に戻す。
 function pushUndo_(kind){
   const st = (pending.undoStack = pending.undoStack || []);
-  st.push({ kind: kind, prevMode: pending.mode || 'normal', prevMaster: pending.master || null });
+  st.push({ kind: kind, prevMode: pending.mode || 'normal', prevMaster: pending.master || null, prevBasyo: pending.basyo || null });
   if (st.length > 500) st.shift();
 }
 // 数えない記録（不一致）を、送信ログと履歴に残す。重複チェック（qrSeen）には入れない。
@@ -1229,6 +1275,33 @@ function logRow_(r){
   r.ts = fmtDate(d) + ' ' + d.toTimeString().slice(0,8) + '.' + String(d.getMilliseconds()).padStart(3,'0')
        + '/' + deviceId() + '-' + (++scanSeq);
   (pending.masterLog = pending.masterLog || []).push(r);
+}
+// 棚の「入」「出」のQRを読んだ時の処理：入出庫の切り替えと、棚の指定を、1回で行う
+function handleTanaQr_(qr, mode, code){
+  const label = basyoLabel_(code);
+  if (pending.mode !== mode){
+    // 入出庫が変わる（取消は、この1回の読取でまとめて戻る）
+    pushUndo_('mode');
+    pending.mode = mode;
+    pending.master = null;
+    pending.setId = (pending.setSeq = (pending.setSeq || 0) + 1);
+    const u = pending.undoStack[pending.undoStack.length - 1];
+    u.setId = pending.setId; u.code = mode;
+    pending.basyo = { qr: qr, label: label };
+  } else if (!pending.basyo || pending.basyo.label !== label){
+    // 同じ入出庫で、棚だけ変わる
+    pushUndo_('basyo');
+    pending.undoStack[pending.undoStack.length - 1].setId = pending.setId || null;
+    pending.basyo = { qr: qr, label: label };
+  }
+  lset(K_PENDING, pending);
+  syncModeFromMaster();
+  updateUndoBtn();
+  const isIn = (mode === BASYO_IN);
+  flash('ok', isIn ? '入' : '出');
+  showResult('ok', (isIn ? '📥 中間品入庫' : '📤 中間品出庫') + '　📍' + esc(label) + '\n続けて製品のかんばんを読んでください');
+  if (document.getElementById('beepOn').checked) beep(isIn ? 900 : 700, .15);
+  if (document.getElementById('vibOn').checked && navigator.vibrate) navigator.vibrate(150);
 }
 // モードQR（紙）を読んだ時の処理。読取枚数には含めず、送信ログにも行を出さない（以降の現品の行にマスタ列・モード列で出る）。重複チェックの対象にはしない。
 // 読んだ後は、カラブリ・hamidasi・グループA（damu系）は「コード→現品」の1段階読取。通常（kaizyo後）だけ「マスタ→現品」の2段階読取。
@@ -1242,6 +1315,7 @@ function handleModeQr(code){
     pushUndo_('mode');
     pending.mode = (code === 'kaizyo') ? 'normal' : code;
     pending.master = null;
+    pending.basyo = null;   // モードを切り替えたら、場所は読み直し
     pending.setId = (code === 'kaizyo') ? null : (pending.setSeq = (pending.setSeq || 0) + 1); // 「特殊QR＋現品」を1セットとして扱う（取消用）
     pending.undoStack[pending.undoStack.length - 1].setId = pending.setId;
     pending.undoStack[pending.undoStack.length - 1].code = code;
@@ -1251,7 +1325,7 @@ function handleModeQr(code){
     const label = modeLabel_(pending.mode);
     flash('ok', label);
     const oneStep = (code === 'karaburi' || code === 'hamidasi' || MODE_GROUP_A.indexOf(code) !== -1);
-    showResult('ok', '🔀 モードを「' + esc(label) + '」に切り替えました（' + (oneStep ? '続けて現品を読んでください' : '続けてマスタ→現品の順に読んでください') + '）');
+    showResult('ok', '🔀 モードを「' + esc(label) + '」に切り替えました（' + (needBasyo_(code) ? '続けて棚のQRを読んでください' : (oneStep ? '続けて現品を読んでください' : '続けてマスタ→現品の順に読んでください')) + '）');
     if (vibOn) navigator.vibrate(500);
     return;
   }
@@ -1314,12 +1388,26 @@ function undoLast(){
     top = { kind: 'scan', prevMaster: pending.master || null }; // 旧データ（履歴なし）の互換
   }
 
+  if (top.kind === 'basyo'){
+    showConfirm('【場所の読取】を取り消します。\n今の場所: ' + (pending.basyo ? pending.basyo.label : 'なし')
+      + '\n取り消すと: ' + (top.prevBasyo ? top.prevBasyo.label : '場所なし（読み直し）') + '\nよろしいですか？', function(){
+      if (fromStack) stack.pop();
+      pending.basyo = top.prevBasyo || null;
+      lset(K_PENDING, pending);
+      syncModeFromMaster();
+      updateUndoBtn();
+      showResult('ok', pending.basyo ? '↩ 場所を「' + esc(pending.basyo.label) + '」に戻しました' : '↩ 場所を取り消しました。棚のQRを読んでください');
+    });
+    return;
+  }
+
   if (top.kind === 'mode'){
     // 特殊QRの切替を取り消すと、必ず「通常」に戻る（マスタも未設定）
     showConfirm('【特殊QRの切替】を取り消します。\n今のモード: ' + undoModeLabel_(pending.mode) + '\n取り消すと「入庫」に戻ります。\nよろしいですか？', function(){
       if (fromStack) stack.pop();
       pending.mode = 'normal';
       pending.master = null;
+      pending.basyo = null;
       pending.setId = null;
       lset(K_PENDING, pending);
       syncModeFromMaster();
@@ -1340,6 +1428,7 @@ function undoLast(){
   const together = [];
   if (emptied && active && pending.master && pending.master.type === 'hinban') together.push('マスタ: ' + pending.master.hinban);
   if (modeEntry) together.push('特殊QR: ' + undoModeLabel_(modeEntry.code));
+  if (emptied && active && needBasyo_(pending.mode) && pending.basyo) together.push('場所: ' + pending.basyo.label);
   showConfirm('【読取】を取り消します。\n品番: ' + itemLabel_(last.hinban) + '\nモード: ' + undoModeLabel_(last.mode) + '\n読取時刻: ' + hhmmss
     + (together.length ? '\n\n一緒に消えるもの\n　' + together.join('\n　') + '\n→ 入庫に戻ります' : '')
     + '\n\nよろしいですか？', function(){
@@ -1347,7 +1436,8 @@ function undoLast(){
     if (fromStack) stack.pop();
     if (emptied){
       if (modeEntry) pending.undoStack = pending.undoStack.filter(e => e !== modeEntry);
-      if (active){ pending.master = null; pending.mode = 'normal'; pending.setId = null; }
+      pending.undoStack = pending.undoStack.filter(e => !(e.kind === 'basyo' && e.setId === sid));
+      if (active){ pending.master = null; pending.basyo = null; pending.mode = 'normal'; pending.setId = null; }
     } else if (!sid){
       pending.master = top.prevMaster || null; // セットに属さない読取（rainch系など）は、マスタだけ読む前の状態に戻す
     }
@@ -1371,7 +1461,8 @@ function updateUndoBtn(){
 // 集計・確認画面の行キー。カラブリ・damu系で受理した現品は、通常の同じ品番とは別行にする（hamidasiは同じ行に「×n」で入る）。
 function scanKey(s){
   const sep = (s.mode === 'karaburi' || MODE_GROUP_A.indexOf(s.mode) !== -1);
-  return sep ? s.hinban + '【' + modeLabel_(s.mode) + '】' : s.hinban;
+  const key = sep ? s.hinban + '【' + modeLabel_(s.mode) + '】' : s.hinban;
+  return (needBasyo_(s.mode) && s.masterHinban && s.masterHinban !== s.mode) ? key + ' ' + s.masterHinban : key;
 }
 function tallyMap(){
   const m = {};

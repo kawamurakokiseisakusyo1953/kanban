@@ -416,7 +416,7 @@ loadJsQR_();
 </script>
 <script>
 /* ================= 設定 ================= */
-const APP_VERSION = 'v1.50';   // 更新のたびにここを上げる
+const APP_VERSION = 'v1.51';   // 更新のたびにここを上げる
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbyMZEogfrGCsH-joO1oBN0GST7GA_3wUwYdJ1ciomnJQ7Nh8NBs9SiTkrCmcrsmdArkGQ/exec';
 
 const QR_MIN = 63, QR_MAX = 350;
@@ -1169,7 +1169,8 @@ function onDecode(raw){
                         || document.getElementById('bypassMaster').checked);
   //  ・「重複チェックOFF」の間は、現品側でも「000.0を含む」を見ない（先頭 20110607 と長さだけ）。
   //    → マスタかんばん（短い形式。20110607で始まるが、000.0が無い）も、現品として読める。入庫・ハミダシ・カラブリ・エリアコード、どれでも同じ。
-  const fmtRelax = document.getElementById('bypassDup').checked;
+  //  ・中間品入庫／出庫は、いつでもマスタかんばんを読める（中間品の箱には、ほとんどマスタかんばんがささっているため）。
+  const fmtRelax = document.getElementById('bypassDup').checked || needBasyo_(pending.mode);
   const okFormat = isItemRead
     ? (fmtRelax
         ? (raw.length > 63 && raw.length <= QR_MAX && raw.slice(0,8) === '20110607')
